@@ -1,0 +1,14 @@
+{
+  "search": {
+    "providerTitle": "Cloud Music",
+    "defaultCategory": "BEST",
+    "categories": [
+      {"kind": "BEST", "title": "最佳结果", "queryType": "1018"},
+      {"kind": "ARTISTS", "title": "艺人", "queryType": "100", "resultKey": "artists"},
+      {"kind": "ALBUMS", "title": "专辑", "queryType": "10", "resultKey": "albums"},
+      {"kind": "SONGS", "title": "歌曲", "queryType": "1", "resultKey": "songs"},
+      {"kind": "PLAYLISTS", "title": "播放列表", "queryType": "1000", "resultKey": "playlists"},
+      {"kind": "MUSIC_VIDEOS", "title": "音乐视频", "queryType": "1004", "resultKey": "mvs"}
+    ]
+  }
+}

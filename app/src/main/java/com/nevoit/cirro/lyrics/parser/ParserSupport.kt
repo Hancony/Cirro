@@ -1,0 +1,36 @@
+package com.nevoit.cirro.lyrics.parser
+
+import com.nevoit.cirro.lyrics.model.LyricLine
+import com.nevoit.cirro.lyrics.model.Lyrics
+
+/**
+ * 解析器共用的小工具。
+ *
+ * 这里只放「跨来源都得做」的事，具体文法留在各自的解析器里。
+ */
+internal object ParserSupport {
+
+    /**
+     * 保证每行都有合法结束时间。
+     *
+     * 规则：解析器算出的结束时间**不大于起点**（TTML 缺 `end` 属性、LRC 是末行）时，
+     * 就用下一个严格更晚的起点；末行封顶到 [Lyrics.MAX_TIMESTAMP_MS]。
+     *
+     * 🔴 结束时间必须在**解析阶段**推导完，模型里不允许出现 `-1` / `0` 这类哨兵 ——
+     * 渲染层拿到什么就是什么。已经显式给了合法结束时间的行不动。
+     */
+    fun resolveEndTimes(lines: List<LyricLine>): List<LyricLine> {
+        val starts = lines.map { it.startMs }.distinct().sorted()
+        return lines.map { line ->
+            if (line.endMs > line.startMs) {
+                line
+            } else {
+                // 同时开始的行必须共用下一个时间边界，否则前一行会一直占据焦点。
+                val nextStart = starts.getOrNull(starts.binarySearch(line.startMs) + 1)
+                line.copy(
+                    endMs = nextStart ?: Lyrics.MAX_TIMESTAMP_MS
+                )
+            }
+        }
+    }
+}

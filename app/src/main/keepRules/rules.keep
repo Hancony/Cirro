@@ -1,0 +1,19 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8
+#
+# For more details, see
+#   https://d.android.com/r/tools/r8/keep-rules
+
+# If your project uses WebView with JS, uncomment the following
+# and specify the fully qualified class name to the JavaScript interface
+# class:
+#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
+#   public *;
+#}
+
+# ONNX JNI resolves classes, constructors and enum members by name. R8 cannot see
+# those native callers; removing NodeInfo(String, ValueInfo) aborts the process.
+-keep class ai.onnxruntime.** { *; }
+
+# Preserve the native audio frontend's JNI entry points.
+-keep class com.nevoit.cirro.playback.sing.FourStemFrontend { native <methods>; }
