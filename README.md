@@ -1,3 +1,5 @@
+![Cirro](docs/header.png)
+
 # Cirro
 
 Cirro 是使用 Kotlin、Jetpack Compose 和 Media3 开发的 Android 音乐客户端。
