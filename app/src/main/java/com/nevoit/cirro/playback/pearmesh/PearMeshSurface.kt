@@ -180,22 +180,25 @@ internal class PearMeshTextureView(
     }
 
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-        stopRenderer()
+        val renderer = renderThread
+        renderThread = null
+        renderSurface = null
+        // TextureView detaches on the UI thread. EGL must give up the texture before it is released.
+        renderer?.stop { texture.release() }
         frameReady = false
         hasPresentedFrame = false
         onFrameReady(false)
-        return true
+        return renderer == null
     }
 
     fun release() {
         released = true
-        stopRenderer()
+        renderThread?.stop()
     }
 
     private fun stopRenderer() {
-        renderThread?.stopAndJoin()
+        renderThread?.stop()
         renderThread = null
-        renderSurface?.release()
         renderSurface = null
     }
 }

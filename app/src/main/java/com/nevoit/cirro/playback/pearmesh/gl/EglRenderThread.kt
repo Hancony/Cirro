@@ -12,6 +12,7 @@ import android.os.Debug
 import android.util.Log
 import android.view.Surface
 import com.nevoit.cirro.playback.pearmesh.RendererState
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,12 +43,15 @@ class EglRenderThread(
     private val pauseCallbackPending = AtomicBoolean(false)
     private val renderingLock = ReentrantLock()
     private val renderingCondition = renderingLock.newCondition()
-    private var thread: Thread? = null
+    private val stopped = CompletableFuture<Unit>()
+    @Volatile private var thread: Thread? = null
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         logAod("start enabled=${renderingEnabled.get()}")
-        thread = Thread(::run, "PearMesh-EGL").also { it.start() }
+        val renderer = Thread(::run, "PearMesh-EGL")
+        thread = renderer
+        renderer.start()
     }
 
     fun resize(width: Int, height: Int) {
@@ -90,18 +94,12 @@ class EglRenderThread(
         thread?.interrupt()
     }
 
-    fun stopAndJoin() {
-        running.set(false)
-        logAod("stop totalFrames=${renderedFrameCount.get()}")
-        renderingLock.withLock {
-            renderingCondition.signalAll()
+    fun stop(onStopped: (() -> Unit)? = null) {
+        if (onStopped != null) stopped.thenRunAsync { onStopped() }
+        if (running.getAndSet(false)) {
+            logAod("stop totalFrames=${renderedFrameCount.get()}")
+            thread?.interrupt()
         }
-        val activeThread = thread ?: return
-        activeThread.interrupt()
-        if (Thread.currentThread() !== activeThread) {
-            runCatching { activeThread.join(1_000L) }
-        }
-        thread = null
     }
 
     private fun run() {
@@ -257,23 +255,32 @@ class EglRenderThread(
                 onRenderError()
             }
         } finally {
-            renderer?.close()
-            if (display !== EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(
-                    display,
-                    EGL14.EGL_NO_SURFACE,
-                    EGL14.EGL_NO_SURFACE,
-                    EGL14.EGL_NO_CONTEXT,
-                )
-                if (eglSurface !== EGL14.EGL_NO_SURFACE) {
-                    EGL14.eglDestroySurface(display, eglSurface)
+            try {
+                try {
+                    renderer?.close()
+                } finally {
+                    if (display !== EGL14.EGL_NO_DISPLAY) {
+                        EGL14.eglMakeCurrent(
+                            display,
+                            EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_CONTEXT,
+                        )
+                        if (eglSurface !== EGL14.EGL_NO_SURFACE) {
+                            EGL14.eglDestroySurface(display, eglSurface)
+                        }
+                        if (eglContext !== EGL14.EGL_NO_CONTEXT) {
+                            EGL14.eglDestroyContext(display, eglContext)
+                        }
+                        EGL14.eglTerminate(display)
+                    }
                 }
-                if (eglContext !== EGL14.EGL_NO_CONTEXT) {
-                    EGL14.eglDestroyContext(display, eglContext)
-                }
-                EGL14.eglTerminate(display)
+            } finally {
+                surface.release()
+                running.set(false)
+                thread = null
+                stopped.complete(Unit)
             }
-            running.set(false)
         }
     }
 
