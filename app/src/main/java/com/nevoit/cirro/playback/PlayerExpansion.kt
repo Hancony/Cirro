@@ -12,13 +12,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -221,6 +226,7 @@ internal fun rememberPlayerExpansionState(
 internal fun PlayerExpansion(
     state: PlayerExpansionState,
     modifier: Modifier = Modifier,
+    usePathClip: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val deviceShape = deviceCornerShape()
@@ -232,7 +238,30 @@ internal fun PlayerExpansion(
     val coverContent = rememberGraphicsLayer()
     val coverReplay = remember(density, direction) { CoverReplayCache() }
     val interactive = state.controller.acceptsInput
-    val expansion = remember(state, deviceShape, density, direction, interactive) {
+    val expansion = remember(state, deviceShape, density, direction, interactive, usePathClip) {
+        val shape = {
+            val progress = state.progress.coerceIn(0f, 1f)
+            if (progress >= 1f) {
+                rectangle
+            } else {
+                val end = deviceShape.corners(state.pageSize.toSize(), direction, density)
+                val start = state.sourceBounds.height / 2f
+                val ltr = direction == LayoutDirection.Ltr
+                with(density) {
+                    UnevenRoundedRectangle(
+                        topStart = lerp(start, if (ltr) end.topLeft else end.topRight, progress).toDp(),
+                        topEnd = lerp(start, if (ltr) end.topRight else end.topLeft, progress).toDp(),
+                        bottomStart = lerp(start, if (ltr) end.bottomLeft else end.bottomRight, progress).toDp(),
+                        bottomEnd = lerp(start, if (ltr) end.bottomRight else end.bottomLeft, progress).toDp(),
+                    )
+                }
+            }
+        }
+        val clip = if (usePathClip) {
+            Modifier.playerExpansionPathClip(state::bounds, shape)
+        } else {
+            Modifier.cornerMaskClip(bounds = state::bounds, shape = shape, useGpuCoverage = true)
+        }
         Modifier
             .onGloballyPositioned(state::onPagePositioned)
             .layout { measurable, constraints ->
@@ -242,27 +271,7 @@ internal fun PlayerExpansion(
                     state.onPagePlaced()
                 }
             }
-            .cornerMaskClip(
-                bounds = state::bounds,
-                shape = {
-                    val progress = state.progress.coerceIn(0f, 1f)
-                    if (progress >= 1f) {
-                        rectangle
-                    } else {
-                        val end = deviceShape.corners(state.pageSize.toSize(), direction, density)
-                        val start = state.sourceBounds.height / 2f
-                        val ltr = direction == LayoutDirection.Ltr
-                        with(density) {
-                            UnevenRoundedRectangle(
-                                topStart = lerp(start, if (ltr) end.topLeft else end.topRight, progress).toDp(),
-                                topEnd = lerp(start, if (ltr) end.topRight else end.topLeft, progress).toDp(),
-                                bottomStart = lerp(start, if (ltr) end.bottomLeft else end.bottomRight, progress).toDp(),
-                                bottomEnd = lerp(start, if (ltr) end.bottomRight else end.bottomLeft, progress).toDp(),
-                            )
-                        }
-                    }
-                },
-            )
+            .then(clip)
             .then(if (interactive) Modifier.pointerInput(state) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -384,6 +393,29 @@ internal fun PlayerExpansion(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun Modifier.playerExpansionPathClip(
+    bounds: (Size) -> Rect,
+    shape: () -> RoundedRectangularShape,
+): Modifier = drawWithCache {
+    val frame = bounds(size)
+    if (frame.isEmpty) return@drawWithCache onDrawWithContent {}
+
+    val outline = shape().createOutline(frame.size, layoutDirection, this)
+    val path = when (outline) {
+        is Outline.Rectangle -> null
+        is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+        is Outline.Generic -> outline.path
+    }
+    path?.translate(frame.topLeft)
+    onDrawWithContent {
+        if (path == null) {
+            clipRect(frame.left, frame.top, frame.right, frame.bottom) { this@onDrawWithContent.drawContent() }
+        } else {
+            clipPath(path) { this@onDrawWithContent.drawContent() }
         }
     }
 }

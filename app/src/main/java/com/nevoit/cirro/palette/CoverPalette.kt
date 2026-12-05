@@ -13,11 +13,10 @@ import com.materialkolor.hct.Hct
 import com.materialkolor.palettes.TonalPalette
 import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.score.Score
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /** 取色用的封面缩到多大。量化不需要细节，96px 足够，也快。 */
@@ -95,40 +94,22 @@ class CoverSeed(
  * QuantizerCelebi 量化 → Score 挑种子 → TonalPalette。全在 [Dispatchers.Default]，
  * 不碰主线程。挑不出彩色种子（灰阶封面）时回落成按平均明度合成的中性灰，见 [extract]。
  *
- * **预取**：列表阶段（首页横滑区、详情页头部）拿到封面 URL 就该调 [prefetch]，
- * 等用户真的点进去，色已经在缓存里了——这是"不用点进去再算"的关键。
+ * [prefetch] 预热列表封面，[seed] 等待当前页面要显示的颜色。两者共享缓存和运行中的任务。
  */
 class CoverPalette(
     private val context: Context,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
 ) {
 
-    private val cache = ConcurrentHashMap<String, CoverSeed>()
-    private val prefetching = ConcurrentHashMap.newKeySet<String>()
+    private val scheduler = CoverPaletteScheduler(scope, ::extract)
 
     /** 已缓存的结果；这个封面还没取过色就是 null。 */
-    fun cached(url: String): CoverSeed? = cache[url]
+    fun cached(url: String): CoverSeed? = scheduler.cached(url)
 
     /** 取色（带缓存）。url 为空或加载失败返回 null。 */
-    suspend fun seed(url: String): CoverSeed? {
-        if (url.isEmpty()) return null
-        cache[url]?.let { return it }
-        val result = extract(url) ?: return null
-        cache[url] = result
-        return result
-    }
+    suspend fun seed(url: String): CoverSeed? = scheduler.seed(url)
 
-    /** 后台预取一张封面的色。重复调用、已有缓存都会直接跳过。 */
-    fun prefetch(url: String) {
-        if (url.isEmpty() || cache.containsKey(url) || !prefetching.add(url)) return
-        scope.launch {
-            try {
-                seed(url)
-            } finally {
-                prefetching.remove(url)
-            }
-        }
-    }
+    fun prefetch(url: String) = scheduler.prefetch(url)
 
     private suspend fun extract(url: String): CoverSeed? = withContext(Dispatchers.Default) {
         try {
@@ -153,7 +134,9 @@ class CoverPalette(
             val resultSeed = coverSeedFromBitmap(bitmap) ?: return@withContext null
             Log.d(Tag, "取色成功 seed=0x" + resultSeed.seed.toUInt().toString(16) + " url=$url")
             resultSeed
-        } catch (t: Throwable) {
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (t: Exception) {
             Log.d(Tag, "提取抛了异常 url=$url", t)
             null
         }

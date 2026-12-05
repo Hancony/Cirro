@@ -9,7 +9,6 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.util.fastCoerceIn
 
 internal fun roundedRectangleOutline(
     size: Size,
@@ -65,8 +64,6 @@ internal fun roundedRectangleOutline(
 }
 
 /**
- * 四个角的 G2 连续曲率轮廓。
- *
  * 先把所有段收进 [ConvexPathAccumulator]（扁平数组，不分配对象列表），
  * 跑一遍 [nudgeJoints] 把共线接点掰到凸的一侧，再一次性写进 [Path]。
  * 原因见 Convexify.kt 顶部。
@@ -82,32 +79,43 @@ private fun continuousCurvatureRoundedRectanglePath(
     val out = path?.apply { rewind() } ?: Path()
     val width = size.width.toDouble()
     val height = size.height.toDouble()
+    val tl = topLeft.toDouble()
+    val tr = topRight.toDouble()
+    val br = bottomRight.toDouble()
+    val bl = bottomLeft.toDouble()
     val acc = ConvexPathAccumulator()
 
-    // 四角半径相同时，角点只算一次（原版也是只算一次；重复算在大半径、t<1 时要多解三次/四次方程）
-    val shared = if (topLeft == topRight && topRight == bottomRight && bottomRight == topLeft) {
-        cornerPointsOf(width, height, topLeft.toDouble())
+    val shared = if (tl == tr && tr == br && br == bl) {
+        cornerPointsOf(width, height, tl, tl, tl)
     } else {
         null
     }
 
     // 从右上角起，顺时针：TR -> BR -> BL -> TL
-    emitCorner(acc, width, height, width - topRight.toDouble(), 0.0, topRight.toDouble(), 1.0, 1.0, descending = false, p = shared)
-    emitCorner(acc, width, height, width - bottomRight.toDouble(), height, bottomRight.toDouble(), 1.0, -1.0, descending = true, p = shared)
-    emitCorner(acc, width, height, bottomLeft.toDouble(), height, bottomLeft.toDouble(), -1.0, -1.0, descending = false, p = shared)
-    emitCorner(acc, width, height, topLeft.toDouble(), 0.0, topLeft.toDouble(), -1.0, 1.0, descending = true, p = shared)
+    emitCorner(acc, width - tr, 0.0, tr, 1.0, 1.0, descending = false,
+        points = shared ?: cornerPointsOf(width, height, tr, tl, br))
+    emitCorner(acc, width - br, height, br, 1.0, -1.0, descending = true,
+        points = shared ?: cornerPointsOf(width, height, br, bl, tr))
+    emitCorner(acc, bl, height, bl, -1.0, -1.0, descending = false,
+        points = shared ?: cornerPointsOf(width, height, bl, br, tl))
+    emitCorner(acc, tl, 0.0, tl, -1.0, 1.0, descending = true,
+        points = shared ?: cornerPointsOf(width, height, tl, tr, bl))
 
     nudgeJoints(acc.pts, acc.lines, acc.count)
     out.emitConvexPath(acc.pts, acc.lines, acc.count)
     return out
 }
 
-/** 归一化角点；t 为 0 或 1 时 builder 内部有缓存，不分配 */
-private fun cornerPointsOf(width: Double, height: Double, radius: Double): DoubleArray {
-    val tW = ((width * 0.5 - radius) / radius).fastCoerceIn(0.0, 1.0)
-    val tH = ((height * 0.5 - radius) / radius).fastCoerceIn(0.0, 1.0)
-    return ContinuousCurvatureRoundedRectangleCornerBuilder.Default.getCornerBezierPoints(tW, tH)
-}
+private fun cornerPointsOf(
+    width: Double,
+    height: Double,
+    radius: Double,
+    adjacentX: Double,
+    adjacentY: Double
+): DoubleArray = continuousCurvatureCornerPoints(
+    continuousCurvatureSmoothing(width, radius, adjacentX),
+    continuousCurvatureSmoothing(height, radius, adjacentY)
+)
 
 /**
  * 把一个角落收进 [acc]。
@@ -116,24 +124,19 @@ private fun cornerPointsOf(width: Double, height: Double, radius: Double): Doubl
  */
 private fun emitCorner(
     acc: ConvexPathAccumulator,
-    width: Double,
-    height: Double,
     cx: Double,
     cy: Double,
     radius: Double,
     sx: Double,
     sy: Double,
     descending: Boolean,
-    p: DoubleArray? = null
+    points: DoubleArray
 ) {
     if (radius <= 0.0) {
         // A square corner still contributes its vertex; skipping it cuts off that side on close.
         acc.line(cx, cy)
         return
     }
-    val points = p ?: cornerPointsOf(width, height, radius)
-    if (points.size < 20) return
-
     // 入口点：正向角从 p[0] 进，反向角从 p[18] 进
     val e = if (descending) 18 else 0
     if (!acc.started) {

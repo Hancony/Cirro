@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -83,15 +84,16 @@ internal fun rememberPlayingOpacity(isCurrent: Boolean): (() -> Float)? {
     var retained by remember { mutableStateOf(isCurrent) }
     if (!isCurrent && !retained) return null
 
-    val opacity = remember { Animatable(0f) }
+    // A current row first composed by scrolling already owns the indicator. Only a row
+    // that becomes current while composed should crossfade from its track number or cover.
+    val opacity = remember { Animatable(if (retained) 1f else 0f) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     LaunchedEffect(isCurrent, active) {
         if (!active) return@LaunchedEffect
-        // Keep the old indicator through its fade, including a reversal before it finishes.
-        // Ordinary rows never allocate animation or spectrum resources.
         retained = true
-        opacity.animateTo(if (isCurrent) 1f else 0f, tween(200))
+        val target = if (isCurrent) 1f else 0f
+        if (opacity.value != target) opacity.animateTo(target, tween(200))
         if (!isCurrent) retained = false
     }
     return remember(opacity) { { opacity.value } }
@@ -110,7 +112,10 @@ private fun SpectrumCanvas(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val levels = remember { mutableStateOf(AudioSpectrum.Silence) }
-    val audible = if (isCurrent) {
+    var visible by remember { mutableStateOf(false) }
+    val updateVisibility = remember { { value: Boolean -> visible = value } }
+    val showing = isCurrent && active && visible
+    val audible = if (showing) {
         val connection = koinInject<PlaybackConnection>()
         val playing by remember(connection) {
             connection.state.map { it.isPlaying }.distinctUntilChanged()
@@ -119,8 +124,9 @@ private fun SpectrumCanvas(
     } else {
         false
     }
-    DisposableEffect(audioAnalysis, isCurrent, audible, active) {
-        if (isCurrent && audible && active) {
+    val listening = showing && audible
+    DisposableEffect(audioAnalysis, listening) {
+        if (listening) {
             val listener: (AudioSpectrum) -> Unit = { levels.value = it }
             audioAnalysis.addSpectrumListener(listener)
             onDispose { audioAnalysis.removeSpectrumListener(listener) }
@@ -128,8 +134,8 @@ private fun SpectrumCanvas(
             onDispose {}
         }
     }
-    LaunchedEffect(isCurrent, audible, active) {
-        if (isCurrent && !audible && active) {
+    LaunchedEffect(showing, audible) {
+        if (showing && !audible && levels.value != AudioSpectrum.Silence) {
             // 暂停后 PCM 不再更新，从最后显示的柱高继续释放包络；恢复播放会取消这段下落。
             val decay = AudioSpectrumSmoother(levels.value)
             var previousFrame = withFrameNanos { it }
@@ -141,7 +147,7 @@ private fun SpectrumCanvas(
             }
         }
     }
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.onVisibilityChanged(minFractionVisible = 0f, callback = updateVisibility)) {
         val alpha = opacity()
         if (alpha <= 0f) return@Canvas
         if (shadeCover) drawRect(Color.Black.copy(alpha = 0.45f * alpha))

@@ -1,8 +1,8 @@
 {
-  "app/src/main/jniLibs/arm64-v8a/libcirro_lyrics.so": "f1b56ff9035eac0ace666220cd208818367b17079f6e1a5e7f8ce434296335e8",
+  "app/src/main/jniLibs/arm64-v8a/libcirro_lyrics.so": "38dd8169cdcd21acf48ededa37dd3cc7223883c3a24959c0153114dfb38a9f96",
   "app/src/main/jniLibs/arm64-v8a/libclassic.so": "9ab3c17b635337fa53e39af8e75e9d03f18e9c8d6ff53790f3b30c4fdd2fba57",
   "app/src/main/jniLibs/arm64-v8a/libncm_android.so": "972108d0b528875d82b4fbcdb8ec5cacbdc22f6609175b9ea82007d3589ca1d4",
-  "app/src/main/jniLibs/x86_64/libcirro_lyrics.so": "aaa8607c6fbe9a2c582e3f78d4c9df4cf9c404af08ad497b6f65dec1cdf2acdc",
+  "app/src/main/jniLibs/x86_64/libcirro_lyrics.so": "db32cb20613f572f82a919fbb4fdc14c6ba4ad7e81fd626e255e89cd5a8ddd9d",
   "app/src/main/jniLibs/x86_64/libclassic.so": "00c991fb00aa9ea1b74b9ff442a8234c74730a4618622ef8ade421fbdee8d72d",
   "app/src/main/jniLibs/x86_64/libncm_android.so": "18fc2ec3ca22313dcc67e512faf3988105a98224c4fc04ca3beeb4bad9cb220b"
 }

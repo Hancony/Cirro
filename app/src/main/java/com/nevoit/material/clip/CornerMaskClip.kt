@@ -1,5 +1,6 @@
 package com.nevoit.material.clip
 
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.node.DrawModifierNode
@@ -26,10 +28,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.RoundedRectangularShape
 import com.kyant.shapes.continuousCurvatureCornerPoints
+import com.kyant.shapes.continuousCurvatureSmoothing
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private const val CornerMaskPadding = 2f
+internal const val CornerMaskPadding = 2f
+internal const val CornerMaskRadiusSteps = 4
 
 fun Modifier.cornerMaskClip(
     radius: Dp,
@@ -63,7 +67,7 @@ internal fun Modifier.cornerMaskClipInLayer(
     val maskRadius = maximumRadiusPx?.let { ceil(it) }
     // Keep a strong reference: an unrelated mask must not evict this texture mid-transition.
     val mask = maskRadius?.takeIf { it > 0f }?.let {
-        CornerMaskCache.obtain(it, it * 4f, it * 4f)
+        CornerMaskCache.obtain(it, it * 4f, it * 4f, it, it)
     }
     onDrawWithContent {
         val bounds = bounds(size)
@@ -88,7 +92,13 @@ internal fun Modifier.cornerMaskClipInLayer(
 fun Modifier.cornerMaskClip(
     bounds: (Size) -> Rect,
     shape: () -> RoundedRectangularShape,
-): Modifier = then(CornerMaskClipElement(null, true, bounds, shape))
+): Modifier = cornerMaskClip(bounds = bounds, shape = shape, useGpuCoverage = false)
+
+internal fun Modifier.cornerMaskClip(
+    bounds: (Size) -> Rect,
+    shape: () -> RoundedRectangularShape,
+    useGpuCoverage: Boolean,
+): Modifier = then(CornerMaskClipElement(null, true, bounds, shape, useGpuCoverage = useGpuCoverage))
 
 /** Paints over the corners against a known opaque background without an offscreen layer. */
 fun Modifier.cornerMaskCover(
@@ -103,10 +113,11 @@ private class CornerMaskClipElement(
     val bounds: ((Size) -> Rect)? = null,
     val shapeProducer: (() -> RoundedRectangularShape)? = null,
     val coverColor: Color = Color.Unspecified,
+    val useGpuCoverage: Boolean = false,
 ) : ModifierNodeElement<CornerMaskClipNode>() {
 
     override fun create(): CornerMaskClipNode =
-        CornerMaskClipNode(shape, enabled, bounds, shapeProducer, coverColor)
+        CornerMaskClipNode(shape, enabled, bounds, shapeProducer, coverColor, useGpuCoverage)
 
     override fun update(node: CornerMaskClipNode) {
         node.shape = shape
@@ -114,6 +125,7 @@ private class CornerMaskClipElement(
         node.bounds = bounds
         node.shapeProducer = shapeProducer
         node.coverColor = coverColor
+        node.useGpuCoverage = useGpuCoverage
         node.invalidateDraw()
     }
 
@@ -128,7 +140,7 @@ private class CornerMaskClipElement(
         if (other !is CornerMaskClipElement) return false
         return shape == other.shape && enabled == other.enabled &&
                 bounds == other.bounds && shapeProducer == other.shapeProducer &&
-                coverColor == other.coverColor
+                coverColor == other.coverColor && useGpuCoverage == other.useGpuCoverage
     }
 
     override fun hashCode(): Int {
@@ -137,6 +149,7 @@ private class CornerMaskClipElement(
         result = 31 * result + (bounds?.hashCode() ?: 0)
         result = 31 * result + (shapeProducer?.hashCode() ?: 0)
         result = 31 * result + coverColor.hashCode()
+        result = 31 * result + useGpuCoverage.hashCode()
         return result
     }
 }
@@ -147,6 +160,7 @@ private class CornerMaskClipNode(
     var bounds: ((Size) -> Rect)?,
     var shapeProducer: (() -> RoundedRectangularShape)?,
     coverColor: Color,
+    var useGpuCoverage: Boolean,
 ) : Modifier.Node(), DrawModifierNode {
 
     var coverColor = coverColor
@@ -155,6 +169,10 @@ private class CornerMaskClipNode(
             coverFilter = if (value == Color.Unspecified) null else ColorFilter.tint(value)
         }
     private var coverFilter = if (coverColor == Color.Unspecified) null else ColorFilter.tint(coverColor)
+    private val gpuCoverage by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GpuCornerCoverage.createOrNull()
+        else null
+    }
 
     private var cornersSize = Size.Zero
     private var cornersShape: RoundedRectangularShape? = null
@@ -215,7 +233,18 @@ private class CornerMaskClipNode(
             drawCornerMasks(bounds, corners, filter)
             return
         }
-        drawCornerMaskClipped(bounds, corners) { this@draw.drawContent() }
+        drawCornerMaskClipped(bounds, corners, drawMasks = masks@{
+            if (useGpuCoverage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val canvas = drawContext.canvas.nativeCanvas
+                if (canvas.isHardwareAccelerated) {
+                    gpuCoverage?.let {
+                        it.draw(canvas, bounds, corners)
+                        return@masks
+                    }
+                }
+            }
+            drawCornerMasks(bounds, corners)
+        }) { this@draw.drawContent() }
     }
 }
 
@@ -227,7 +256,7 @@ internal fun DrawScope.cornerMaskClip(
     drawCornerMaskClipped(
         Rect(Offset.Zero, size),
         shape.corners(size, layoutDirection, this),
-        content,
+        content = content,
     )
 }
 
@@ -239,13 +268,14 @@ internal fun DrawScope.cornerMaskClip(
     drawCornerMaskClipped(
         bounds,
         shape.corners(bounds.size, layoutDirection, this),
-        content,
+        content = content,
     )
 }
 
 private inline fun DrawScope.drawCornerMaskClipped(
     bounds: Rect,
     corners: RoundedRectangularShape.Corners,
+    drawMasks: DrawScope.() -> Unit = { drawCornerMasks(bounds, corners) },
     content: DrawScope.() -> Unit,
 ) {
     val width = bounds.width
@@ -273,7 +303,7 @@ private inline fun DrawScope.drawCornerMaskClipped(
         canvas.saveLayer(bounds, MaskLayerPaint)
         try {
             content()
-            drawCornerMasks(bounds, corners)
+            drawMasks()
         } finally {
             canvas.restore()
         }
@@ -287,10 +317,12 @@ private fun DrawScope.drawCornerMasks(
     corners: RoundedRectangularShape.Corners,
     colorFilter: ColorFilter? = null,
 ) {
-    val topLeft = CornerMaskCache.obtain(corners.topLeft, bounds.width, bounds.height)
-    val topRight = CornerMaskCache.obtain(corners.topRight, bounds.width, bounds.height)
-    val bottomRight = CornerMaskCache.obtain(corners.bottomRight, bounds.width, bounds.height)
-    val bottomLeft = CornerMaskCache.obtain(corners.bottomLeft, bounds.width, bounds.height)
+    val width = bounds.width
+    val height = bounds.height
+    val topLeft = CornerMaskCache.obtain(corners.topLeft, width, height, corners.topRight, corners.bottomLeft)
+    val topRight = CornerMaskCache.obtain(corners.topRight, width, height, corners.topLeft, corners.bottomRight)
+    val bottomRight = CornerMaskCache.obtain(corners.bottomRight, width, height, corners.bottomLeft, corners.topRight)
+    val bottomLeft = CornerMaskCache.obtain(corners.bottomLeft, width, height, corners.bottomRight, corners.topLeft)
     if (topLeft != null) drawCornerMask(topLeft, bounds, false, false, colorFilter)
     if (topRight != null) drawCornerMask(topRight, bounds, true, false, colorFilter)
     if (bottomRight != null) drawCornerMask(bottomRight, bounds, true, true, colorFilter)
@@ -359,8 +391,6 @@ private fun DrawScope.drawScaledCornerMasks(
 
 private object CornerMaskCache {
 
-    private const val RADIUS_STEPS = 4
-    private const val T_STEPS = 64
     private const val MAX_PIXELS = 512 * 1024
 
     private val cache = object : LruCache<Long, ImageBitmap>(MAX_PIXELS) {
@@ -368,32 +398,44 @@ private object CornerMaskCache {
             value.width * value.height
     }
 
-    fun obtain(radiusPx: Float, width: Float, height: Float): ImageBitmap? {
+    fun obtain(
+        radiusPx: Float,
+        width: Float,
+        height: Float,
+        adjacentX: Float,
+        adjacentY: Float,
+    ): ImageBitmap? {
         if (radiusPx <= 0f) return null
-        val tW = ((width * 0.5f - radiusPx) / radiusPx).coerceIn(0f, 1f)
-        val tH = ((height * 0.5f - radiusPx) / radiusPx).coerceIn(0f, 1f)
-
-        val radiusKey = (radiusPx * RADIUS_STEPS).roundToInt()
+        val radiusKey = (radiusPx * CornerMaskRadiusSteps).roundToInt()
         if (radiusKey <= 0) return null
-        val tWKey = (tW * T_STEPS).roundToInt()
-        val tHKey = (tH * T_STEPS).roundToInt()
+        val tWKey = CornerMaskGeometry.smoothingKey(width, radiusPx, adjacentX)
+        val tHKey = CornerMaskGeometry.smoothingKey(height, radiusPx, adjacentY)
         val key = (radiusKey.toLong() shl 20) or (tWKey.toLong() shl 10) or tHKey.toLong()
 
         cache.get(key)?.let { return it }
 
         val bitmap = createCornerMask(
-            radius = radiusKey.toFloat() / RADIUS_STEPS,
-            tW = tWKey.toFloat() / T_STEPS,
-            tH = tHKey.toFloat() / T_STEPS
-        ) ?: return null
+            radius = radiusKey.toFloat() / CornerMaskRadiusSteps,
+            tW = CornerMaskGeometry.smoothing(tWKey),
+            tH = CornerMaskGeometry.smoothing(tHKey)
+        )
         cache.put(key, bitmap)
         return bitmap
     }
 }
 
-private fun createCornerMask(radius: Float, tW: Float, tH: Float): ImageBitmap? {
+internal object CornerMaskGeometry {
+    private const val SmoothingSteps = 64
+
+    fun smoothingKey(edgeLength: Float, radius: Float, adjacentRadius: Float): Int =
+        (continuousCurvatureSmoothing(edgeLength.toDouble(), radius.toDouble(), adjacentRadius.toDouble()) *
+            SmoothingSteps).roundToInt()
+
+    fun smoothing(key: Int): Float = key.toFloat() / SmoothingSteps
+}
+
+private fun createCornerMask(radius: Float, tW: Float, tH: Float): ImageBitmap {
     val points = continuousCurvatureCornerPoints(tW.toDouble(), tH.toDouble())
-    if (points.size < 20) return null
 
     // Top-left corner local space: x = (1 - px) * r, y = py * r
     var maxX = 0f
@@ -409,7 +451,6 @@ private fun createCornerMask(radius: Float, tW: Float, tH: Float): ImageBitmap? 
 
     val width = ceil(maxX + CornerMaskPadding + 1f).toInt()
     val height = ceil(maxY + CornerMaskPadding + 1f).toInt()
-    if (width <= 0 || height <= 0) return null
 
     val path = Path()
     path.moveTo(

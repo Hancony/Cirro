@@ -310,7 +310,6 @@ fun CollectionRoute(
     LaunchedEffect(paletteKey) {
         if (paletteKey.isEmpty()) return@LaunchedEffect
         if (memoryCover) prepareMemoryCoverPalette(context, coverUrl, palette)
-        else palette.prefetch(paletteKey)
         seed = palette.seed(paletteKey)
     }
     SideEffect { onPaletteChanged(seed) }

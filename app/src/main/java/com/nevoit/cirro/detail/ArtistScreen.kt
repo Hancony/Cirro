@@ -301,7 +301,6 @@ fun ArtistRoute(
     var seed by remember(paletteKey) { mutableStateOf(palette.cached(paletteKey)) }
     LaunchedEffect(paletteKey) {
         if (paletteKey.isEmpty()) return@LaunchedEffect
-        palette.prefetch(paletteKey)
         seed = palette.seed(paletteKey)
     }
     SideEffect {
