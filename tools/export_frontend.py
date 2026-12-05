@@ -26,7 +26,9 @@ EXTRA_FILES = {
     "macrobenchmark/build.gradle.kts", "macrobenchmark/README.md",
     "gradle/version-code.txt",
     "API/ncm-android/resources/source_configuration.json",
-    "docs/header.png", "docs/open-source-publishing.md", "tools/export_frontend.py",
+    "docs/header.png", "docs/open-source-publishing.md",
+    "docs/screenshots/screenshot-1.jpg", "docs/screenshots/screenshot-2.jpg",
+    "tools/export_frontend.py",
     "tools/manual_baseline_profile.py", "tools/trackrow_benchmark.py",
 }
 
