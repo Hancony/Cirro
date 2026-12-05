@@ -17,6 +17,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nevoit.kinetic.layout.FlingVelocityProvider
 import kotlinx.coroutines.currentCoroutineContext
 import kotlin.math.abs
 import kotlin.math.exp
@@ -79,10 +80,13 @@ class AppleMusicFlingBehavior internal constructor(
     private val advanceOnSameTarget: Boolean,
     decelerationRate: Double,
     private val fallback: FlingBehavior,
-) : FlingBehavior {
+) : FlingBehavior, FlingVelocityProvider {
     private val decayPerSecond = -1000 * ln(decelerationRate)
     private var releasedDrag: DragOrigin? = null
     private var disposed = false
+
+    override var currentFlingVelocity: Float? = null
+        private set
 
     /**
      * Observes the first pointer down before LazyRow consumes drag deltas. It does not
@@ -123,13 +127,17 @@ class AppleMusicFlingBehavior internal constructor(
             decayPerSecond = decayPerSecond,
             advanceOnSameTarget = advanceOnSameTarget,
         )
-        return settleAppleMusicSnap(plan) {
-            val info = state.layoutInfo
-            !disposed &&
-                    info.totalItemsCount == geometry.cards.size &&
-                    info.viewportSize.width == release.viewportWidth &&
-                    info.beforeContentPadding == release.beforePadding &&
-                    info.afterContentPadding == release.afterPadding
+        try {
+            return settleAppleMusicSnap(plan, reportVelocity = { currentFlingVelocity = it }) {
+                val info = state.layoutInfo
+                !disposed &&
+                        info.totalItemsCount == geometry.cards.size &&
+                        info.viewportSize.width == release.viewportWidth &&
+                        info.beforeContentPadding == release.beforePadding &&
+                        info.afterContentPadding == release.afterPadding
+            }
+        } finally {
+            currentFlingVelocity = null
         }
     }
 
@@ -250,12 +258,14 @@ internal class SnapMotion(
 
 internal suspend fun ScrollScope.settleAppleMusicSnap(
     motion: SnapMotion,
+    reportVelocity: (Float) -> Unit,
     stillValid: () -> Boolean = { true },
 ): Float {
     val durationScale = currentCoroutineContext()[MotionDurationScale]
     val totalDistance = abs(motion.delta)
     if (totalDistance == 0.0) return motion.remainingVelocity(0.0, 0.0, blocked = false)
 
+    reportVelocity(motion.signed(motion.speedAt(0.0)))
     var frame = withFrameNanos { it }
     var elapsedSeconds = 0.0
     var consumed = 0.0
@@ -266,6 +276,7 @@ internal suspend fun ScrollScope.settleAppleMusicSnap(
         val done = instant || motion.done(elapsedSeconds, traveled)
         val desired = motion.signed(if (done) totalDistance else traveled).toDouble()
         val step = (desired - consumed).toFloat()
+        reportVelocity(motion.signed(motion.speedAt(elapsedSeconds)))
         if (step != 0f) {
             val used = scrollBy(step)
             consumed += used
